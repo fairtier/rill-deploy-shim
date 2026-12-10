@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # Read the version from go.mod rather than repeating it here — one
           # hand-maintained copy (the Dockerfile ARG) is enough.
@@ -42,7 +42,7 @@ jobs:
           # turn an unrelated push red. It is also a hard floor — golangci-lint
           # refuses to run when the Go it was built with is below the module's
           # `go` directive, so a 1.27 go.mod needs a 1.27-built linter.
-          version: v2.15.0
+          version: v2.16.0
       # Enforce the // @ts-check JSDoc types in deployshim.js (editors check
       # them via the TS language server, but only CI makes them binding).
       - name: Typecheck deployshim.js
