@@ -72,6 +72,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: true
           # Immutable semver tag only — no :latest (box images are pinned).
           tags: ghcr.io/fairtier/rill-deploy-shim:${{ steps.version.outputs.version }}
