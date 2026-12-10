@@ -56,7 +56,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-That builds and pushes `ghcr.io/fairtier/rill-deploy-shim:0.1.0` (immutable, no `:latest`).
+That builds and pushes `ghcr.io/fairtier/rill-deploy-shim:0.1.0` for amd64 and arm64 (immutable, no `:latest`).
 
 **First release only:** GHCR creates the package private under the org — make it **public**
 in Packages → `rill-deploy-shim` → Package settings → Change visibility → Public, or pulls

@@ -16,21 +16,23 @@ ARG BASE_VARIANT=trixie
 ############################
 # STEP 1 build the binary
 ############################
-FROM golang:${GO_VERSION}-${BASE_VARIANT} AS builder
+# Runs on the build platform: CGO is off, so Go cross-compiles for the target
+# and no emulation is needed.
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-${BASE_VARIANT} AS builder
 
 LABEL maintainer="Tomas Prochazka <tomas.prochazka5d@gmail.com>"
 
 WORKDIR /app
 
 ENV GOOS=linux \
-    GOARCH=amd64 \
     CGO_ENABLED=0
+ARG TARGETARCH
 
 # No external dependencies (stdlib only), so there is no go.sum and no
 # `go mod download` step — copy the source and build.
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -o /out/rill-deploy-shim .
+    GOARCH=${TARGETARCH} go build -trimpath -o /out/rill-deploy-shim .
 
 ############################
 # STEP 2 build a small image
