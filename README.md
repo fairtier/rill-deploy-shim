@@ -63,3 +63,7 @@ in Packages → `rill-deploy-shim` → Package settings → Change visibility �
 fail with 401.
 
 Zero external Go dependencies (stdlib only) — keep it that way.
+
+## License
+
+[Apache License 2.0](./LICENSE).
