@@ -352,3 +352,56 @@ func TestDeployMissingStatus(t *testing.T) {
 		}
 	}
 }
+
+// POST /__ft/deploy is gated by the auth proxy's session cookie, which a
+// cross-site page can make the browser send: such a request must be refused
+// before the publish service is called, and the same-origin call the
+// injected script makes must still go through.
+func TestDeployCSRF(t *testing.T) {
+	cases := []struct {
+		name    string
+		host    string
+		headers map[string]string
+		want    int
+	}{
+		{"script fetch", "rill.example.test", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "https://rill.example.test"}, http.StatusOK},
+		{"origin only, same host", "rill.example.test", map[string]string{"Origin": "https://rill.example.test"}, http.StatusOK},
+		{"no browser headers", "rill.example.test", nil, http.StatusOK},
+		{"cross-site", "rill.example.test", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, http.StatusForbidden},
+		{"same-site sibling", "rill.example.test", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "https://console.example.test"}, http.StatusForbidden},
+		{"origin only, other host", "rill.example.test", map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
+		{"origin null", "rill.example.test", map[string]string{"Origin": "null"}, http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"status":"created"}`)
+			}))
+			defer sidecar.Close()
+			h := newTestHandler(t, "http://unused", sidecar.URL, "tok")
+			req := httptest.NewRequest(http.MethodPost, "/__ft/deploy", strings.NewReader("{}"))
+			req.Host = tc.host
+			req.Header.Set("Content-Type", "application/json")
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("want %d, got %d body=%s", tc.want, rec.Code, rec.Body.String())
+			}
+			if tc.want == http.StatusForbidden {
+				if called {
+					t.Fatal("publish service was called for a refused request")
+				}
+				var out map[string]string
+				if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out["error"] == "" {
+					t.Fatalf("refusal is not the JSON error the script shows: %q", rec.Body.String())
+				}
+			}
+		})
+	}
+}
