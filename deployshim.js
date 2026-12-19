@@ -113,9 +113,15 @@
             `Your version was kept ${where}, so nothing is lost.`,
           { warn: true, href: viewerUrl(), sticky: true },
         );
+      } else if (body.status === "remote_changed" && body.conflictBranch) {
+        toast(
+          "Not fully published yet: someone else changed the same files first, and their version is in these files now. " +
+            `Your version was kept on the branch ${body.conflictBranch}. Click Deploy again in a few seconds to publish the rest.`,
+          { error: true, sticky: true },
+        );
       } else if (body.status === "remote_changed") {
         toast(
-          "Not published yet: the project changed while publishing. Click Deploy again in a few seconds.",
+          "Not published yet: something changed while publishing. Click Deploy again in a few seconds.",
           { error: true, sticky: true },
         );
       } else if (body.status === "created") {

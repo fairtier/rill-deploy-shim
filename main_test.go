@@ -297,6 +297,9 @@ func TestDeployConflictBranchValidated(t *testing.T) {
 		`{"status":"conflict"}`,
 		`{"status":"conflict","conflictBranch":"main"}`,
 		`{"status":"conflict","conflictBranch":"conflict/main/<b>x</b>"}`,
+		`{"status":"conflict","conflictBranch":"conflict/../0123456789ab"}`,
+		`{"status":"conflict","conflictBranch":"conflict/main/0123"}`,
+		`{"status":"conflict","conflictBranch":"conflict/0123456789ab"}`,
 	} {
 		out := deployWith(t, body)
 		if out["status"] != "conflict" {
@@ -315,5 +318,37 @@ func TestDeployRemoteChangedPassthrough(t *testing.T) {
 	}
 	if _, ok := out["conflictBranch"]; ok {
 		t.Fatal("conflictBranch on a non-conflict")
+	}
+}
+
+func TestDeployRemoteChangedAfterConflictPassesBranch(t *testing.T) {
+	out := deployWith(t, `{"status":"remote_changed","conflictBranch":"conflict/feature/x/0123456789ab"}`)
+	if out["status"] != "remote_changed" || out["conflictBranch"] != "conflict/feature/x/0123456789ab" {
+		t.Fatalf("got %v", out)
+	}
+}
+
+// Only conflict and remote_changed carry a branch.
+func TestDeployBranchOnlyWithConflictStatuses(t *testing.T) {
+	for _, st := range []string{"created", "unchanged", "busy"} {
+		out := deployWith(t, `{"status":"`+st+`","conflictBranch":"conflict/main/0123456789ab"}`)
+		if _, ok := out["conflictBranch"]; ok || out["status"] != st {
+			t.Fatalf("%s: got %v", st, out)
+		}
+	}
+}
+
+// A reply without a status is a success only in the old {"key","hash"}
+// form; anything else must not read as Published.
+func TestDeployMissingStatus(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"key":"k","hash":"h"}`: "created",
+		`{}`:                     "unknown",
+		`not json`:               "unknown",
+		`{"status":"weird"}`:     "weird",
+	} {
+		if out := deployWith(t, body); out["status"] != want {
+			t.Errorf("%s: status = %q, want %q", body, out["status"], want)
+		}
 	}
 }

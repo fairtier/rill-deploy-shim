@@ -48,10 +48,11 @@ a message for each. Only `created` reads as a success.
 | `unchanged`      | Already up to date. |
 | `busy`           | A publish is already running; try again shortly. |
 | `conflict`       | Published, but someone else changed the same files first: their version is live and the user's was kept on the branch in `conflictBranch` (e.g. `conflict/main/0123456789ab`; snapshot-sidecar fills it in from the version that added the field, older ones say "a separate branch"). |
-| `remote_changed` | Not published yet; click Deploy again in a few seconds. |
-| anything else    | Shown as an unexpected result, never as success. |
+| `remote_changed` | Not published yet; click Deploy again in a few seconds. With `conflictBranch` (a conflict was resolved but the push did not go through), it also names the branch that kept the user's version. |
+| anything else    | Shown as an unexpected result, never as success. A 200 reply without a status counts as `created` only if it carries `key` or `hash` (older services); otherwise the status is `unknown`. |
 
-`conflictBranch` is passed on only when it looks like `conflict/<name>/<hex>`.
+`conflictBranch` is passed on only with `conflict` or `remote_changed`, and only when it has
+the shape `conflict/<name>/<12 hex digits>`.
 
 ## Configuration (env)
 
