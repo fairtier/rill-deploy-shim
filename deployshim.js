@@ -35,7 +35,7 @@
 
   /**
    * @param {string} msg
-   * @param {{ error?: boolean, href?: string | null, sticky?: boolean }} [opts]
+   * @param {{ error?: boolean, warn?: boolean, href?: string | null, sticky?: boolean }} [opts]
    */
   function toast(msg, opts = {}) {
     if (!toastEl) {
@@ -56,7 +56,7 @@
       });
       document.body.appendChild(toastEl);
     }
-    toastEl.style.background = opts.error ? "#b42318" : "#087443";
+    toastEl.style.background = opts.error ? "#b42318" : opts.warn ? "#b54708" : "#087443";
     toastEl.textContent = "";
     const text = document.createElement("span");
     text.textContent = msg;
@@ -75,7 +75,7 @@
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       if (toastEl) toastEl.style.opacity = "0";
-    }, opts.sticky ? 12000 : 6000);
+    }, opts.sticky ? 20000 : 6000);
   }
 
   let busy = false;
@@ -101,8 +101,32 @@
         toast("Already up to date — nothing to publish.");
       } else if (body.status === "busy") {
         toast("A publish is already in progress — try again shortly.", { error: true });
-      } else {
+      } else if (body.status === "conflict") {
+        // Someone else published changes to the same files first. Their
+        // version is live; ours was kept on a branch, nothing is lost.
+        const where = body.conflictBranch
+          ? `on the branch ${body.conflictBranch}`
+          : "on a separate branch";
+        toast(
+          "Published, but someone else changed the same files first. " +
+            "Their version is live now, and these files show it too. " +
+            `Your version was kept ${where}, so nothing is lost.`,
+          { warn: true, href: viewerUrl(), sticky: true },
+        );
+      } else if (body.status === "remote_changed") {
+        toast(
+          "Not published yet: the project changed while publishing. Click Deploy again in a few seconds.",
+          { error: true, sticky: true },
+        );
+      } else if (body.status === "created") {
         toast("Published ✓ Dashboards update in a few seconds.", {
+          href: viewerUrl(),
+          sticky: true,
+        });
+      } else {
+        // A status this script does not know: never claim success.
+        toast(`Publish finished with an unexpected result (${body.status}). Check the dashboards.`, {
+          error: true,
           href: viewerUrl(),
           sticky: true,
         });

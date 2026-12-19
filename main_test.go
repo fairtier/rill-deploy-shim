@@ -260,3 +260,60 @@ func TestDeployRejectsGET(t *testing.T) {
 		t.Fatalf("want 405, got %d", rec.Code)
 	}
 }
+
+func deployWith(t *testing.T, sidecarBody string) map[string]string {
+	t.Helper()
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, sidecarBody)
+	}))
+	defer sidecar.Close()
+	h := newTestHandler(t, "http://unused", sidecar.URL, "tok")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/__ft/deploy", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var out map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	return out
+}
+
+// A conflict is passed on as a conflict, with the branch that kept the
+// user's version, never as a plain success.
+func TestDeployConflictPassesBranch(t *testing.T) {
+	out := deployWith(t, `{"status":"conflict","key":"main@abc","hash":"h","conflictBranch":"conflict/main/0123456789ab"}`)
+	if out["status"] != "conflict" || out["conflictBranch"] != "conflict/main/0123456789ab" {
+		t.Fatalf("got %v", out)
+	}
+}
+
+// An older service sends no branch; anything that is not a conflict
+// branch name is dropped rather than shown.
+func TestDeployConflictBranchValidated(t *testing.T) {
+	for _, body := range []string{
+		`{"status":"conflict"}`,
+		`{"status":"conflict","conflictBranch":"main"}`,
+		`{"status":"conflict","conflictBranch":"conflict/main/<b>x</b>"}`,
+	} {
+		out := deployWith(t, body)
+		if out["status"] != "conflict" {
+			t.Fatalf("%s: status = %q", body, out["status"])
+		}
+		if b, ok := out["conflictBranch"]; ok {
+			t.Fatalf("%s: conflictBranch = %q, want none", body, b)
+		}
+	}
+}
+
+func TestDeployRemoteChangedPassthrough(t *testing.T) {
+	out := deployWith(t, `{"status":"remote_changed","key":"main@abc","hash":"h"}`)
+	if out["status"] != "remote_changed" {
+		t.Fatalf("status = %q", out["status"])
+	}
+	if _, ok := out["conflictBranch"]; ok {
+		t.Fatal("conflictBranch on a non-conflict")
+	}
+}

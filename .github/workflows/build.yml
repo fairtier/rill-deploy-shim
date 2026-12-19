@@ -15,12 +15,15 @@ name: build
 
 on:
   push:
+    branches: [master]
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  # The test job also runs on pull requests, so a change is checked before
+  # it merges; only a tag builds and pushes the image.
+  pull_request:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   test:
@@ -50,7 +53,11 @@ jobs:
 
   build:
     needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push the image to GHCR
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
