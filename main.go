@@ -257,7 +257,7 @@ func (d *deployHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.token == "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "deploy not configured on the box"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "publishing is not set up for this workspace"})
 		return
 	}
 
@@ -296,18 +296,70 @@ func (d *deployHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// TriggerSnapshotResponse in Connect's JSON form. status is one of
+	// created, unchanged, busy, conflict or remote_changed; conflictBranch
+	// (with conflict, from snapshot-sidecar with that field) names the
+	// branch that kept this side's version. The browser script turns each
+	// into its own message, so an unknown status must not read as success.
 	var out struct {
-		Status string `json:"status"`
+		Status         string `json:"status"`
+		Key            string `json:"key"`
+		Hash           string `json:"hash"`
+		ConflictBranch string `json:"conflictBranch"`
 	}
-	_ = json.Unmarshal(raw, &out)
-	if out.Status == "" {
+	if err := json.Unmarshal(raw, &out); err != nil {
+		log.Printf("deploy: unreadable reply from the publish service: %v", err)
+	}
+	if out.Status == "" && (out.Key != "" || out.Hash != "") {
+		// Older services answered {"key":…,"hash":…} for a created
+		// snapshot. Anything else without a status is unknown, and the
+		// script must not show it as a success.
 		out.Status = "created"
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": out.Status})
+	if out.Status == "" {
+		out.Status = "unknown"
+	}
+	body := map[string]string{"status": out.Status}
+	if (out.Status == "conflict" || out.Status == "remote_changed") && validConflictBranch(out.ConflictBranch) {
+		body["conflictBranch"] = out.ConflictBranch
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// validConflictBranch accepts only the shape snapshot-sidecar produces,
+// conflict/<branch>/<12 hex>, so the browser never shows anything else.
+func validConflictBranch(b string) bool {
+	rest, ok := strings.CutPrefix(b, "conflict/")
+	if !ok || len(b) > 200 {
+		return false
+	}
+	i := strings.LastIndexByte(rest, '/')
+	if i <= 0 {
+		return false
+	}
+	name, sha := rest[:i], rest[i+1:]
+	if len(sha) != 12 || strings.Trim(sha, "0123456789abcdef") != "" {
+		return false
+	}
+	for seg := range strings.SplitSeq(name, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		for _, r := range seg {
+			if !branchRune(r) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, code int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func branchRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.'
 }
