@@ -367,6 +367,9 @@ func TestDeployCSRF(t *testing.T) {
 		{"script fetch", "rill.example.test", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "https://rill.example.test"}, http.StatusOK},
 		{"origin only, same host", "rill.example.test", map[string]string{"Origin": "https://rill.example.test"}, http.StatusOK},
 		{"no browser headers", "rill.example.test", nil, http.StatusOK},
+		// Sec-Fetch-Site decides when present; Origin is compared only without it.
+		{"same-origin, other Origin", "rill.example.test", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "https://other.example"}, http.StatusOK},
+		{"user-initiated", "rill.example.test", map[string]string{"Sec-Fetch-Site": "none"}, http.StatusOK},
 		{"cross-site", "rill.example.test", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, http.StatusForbidden},
 		{"same-site sibling", "rill.example.test", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "https://console.example.test"}, http.StatusForbidden},
 		{"origin only, other host", "rill.example.test", map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
