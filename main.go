@@ -167,10 +167,32 @@ func newHandler(cfg config) (http.Handler, error) {
 		_, _ = io.WriteString(w, "ok")
 	})
 	mux.HandleFunc("/__ft/deploy-shim.js", serveShimJS)
-	mux.Handle("/__ft/deploy", deploy)
+	mux.Handle("/__ft/deploy", csrfProtect(deploy))
 	mux.Handle("/", proxy)
 
 	return mux, nil
+}
+
+// csrfProtect refuses a cross-origin browser POST to h. The auth proxy in
+// front gates /__ft/deploy with a session cookie, and a cookie rides along
+// on a request another site makes the browser send, so without this any page
+// the user visits could publish their dashboards. The injected script calls
+// the endpoint same-origin with fetch, which sends Sec-Fetch-Site:
+// same-origin and an Origin matching the Host the auth proxy passes through,
+// so the Deploy button is unaffected.
+//
+// The stdlib check rejects a request whose Sec-Fetch-Site is present and
+// neither same-origin nor none (none: typed by the user, not sent by a
+// page), and, without Sec-Fetch-Site, one whose Origin host differs from
+// Host. A request with neither header is not a browser's and is let through.
+func csrfProtect(h http.Handler) http.Handler {
+	p := http.NewCrossOriginProtection()
+	p.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("deploy: refused a cross-origin request (Sec-Fetch-Site %q, Origin %q, Host %q)",
+			r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin"), r.Host)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request refused"})
+	}))
+	return p.Handler(h)
 }
 
 func serveShimJS(w http.ResponseWriter, _ *http.Request) {

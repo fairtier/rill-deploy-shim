@@ -37,6 +37,14 @@ your choosing, so the Deploy button triggers your own publish flow.
 
 All other requests are proxied to Rill unchanged.
 
+`POST /__ft/deploy` refuses a cross-origin browser request with 403 (Go's
+`http.CrossOriginProtection`): one whose `Sec-Fetch-Site` is present and not
+`same-origin` (or `none`), or, without that header, whose `Origin` host differs from
+`Host`. The auth proxy's session cookie would otherwise let any page the user visits
+trigger a publish. The injected script's same-origin `fetch` passes; this relies on the
+auth proxy passing the browser's `Host` through (oauth2-proxy does by default,
+`--pass-host-header=true`).
+
 ### What the Deploy button reports
 
 `POST /__ft/deploy` answers `{"status": …}` with the service's status, and the script shows
