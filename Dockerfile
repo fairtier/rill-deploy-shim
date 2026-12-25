@@ -14,7 +14,8 @@
 # (`govulncheck -mode=binary` on the shipped binary says when one is due).
 # The `go` directive in go.mod is a floor and must stay at or below what this
 # tag resolves to; Dependabot's gomod ecosystem does not move it, so raise it by
-# hand when a minor bump needs the newer language version.
+# hand when a minor bump needs the newer language version (the test job fails
+# if it is ever above the tag's minor).
 
 ############################
 # STEP 1 build the binary
