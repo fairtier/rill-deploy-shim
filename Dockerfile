@@ -1,24 +1,27 @@
 ############################
-# STEP 0 build arguments
+# STEP 0 Go toolchain
 ############################
-# Pin the Go toolchain to a MINOR version, not a full patch version. Dependabot
-# does not track this ARG, and the image is only rebuilt on a release tag, so a
-# full patch pin here is a value nothing updates: 1.26.4 sat in this ARG long
-# enough to miss the 1.26.5/1.26.6 stdlib batch (GO-2026-5026, GO-2026-5972,
-# GO-2026-6088..6091) and kept shipping an unpatched binary. `1.27` resolves to
-# the newest 1.27.x at build time, which is what you want when builds are rare.
+# Written literally in the builder FROM below, not held in an ARG: Dependabot's
+# docker ecosystem cannot bump a version interpolated from a build argument.
+# Pinned to a MINOR version, not a full patch version, because the image is
+# only rebuilt on a release tag: a full patch pin is a value that ages between
+# releases. 1.26.4 once sat in the old ARG long enough to miss the
+# 1.26.5/1.26.6 stdlib batch (GO-2026-5026, GO-2026-5972, GO-2026-6088..6091)
+# and kept shipping an unpatched binary. `1.27` resolves to the newest 1.27.x at
+# build time, which is what you want when builds are rare. Dependabot keeps the
+# precision, so it proposes the next minor (`1.28-trixie`), not each patch.
 # The flip side: a Go patch release reaches the image only through a new tag
 # (`govulncheck -mode=binary` on the shipped binary says when one is due).
-# Move it with the `go` directive in go.mod.
-ARG GO_VERSION=1.27
-ARG BASE_VARIANT=trixie
+# The `go` directive in go.mod is a floor and must stay at or below what this
+# tag resolves to; Dependabot's gomod ecosystem does not move it, so raise it by
+# hand when a minor bump needs the newer language version.
 
 ############################
 # STEP 1 build the binary
 ############################
 # Runs on the build platform: CGO is off, so Go cross-compiles for the target
 # and no emulation is needed.
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-${BASE_VARIANT} AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS builder
 
 LABEL maintainer="Tomas Prochazka <tomas.prochazka5d@gmail.com>"
 
