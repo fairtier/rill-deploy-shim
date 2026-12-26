@@ -176,8 +176,11 @@ func newHandler(cfg config) (http.Handler, error) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			// Force an identity response so ModifyResponse can inject into
-			// the HTML without having to decompress it.
-			pr.Out.Header.Set("Accept-Encoding", "identity")
+			// the HTML without having to decompress it. Guard-only mode
+			// injects nothing and leaves the encoding to the browser.
+			if !cfg.deployOff {
+				pr.Out.Header.Set("Accept-Encoding", "identity")
+			}
 		},
 		ModifyResponse: injectScript,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
