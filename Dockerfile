@@ -12,10 +12,10 @@
 # precision, so it proposes the next minor (`1.28-trixie`), not each patch.
 # The flip side: a Go patch release reaches the image only through a new tag
 # (`govulncheck -mode=binary` on the shipped binary says when one is due).
-# The `go` directive in go.mod is a floor and must stay at or below what this
-# tag resolves to; Dependabot's gomod ecosystem does not move it, so raise it by
-# hand when a minor bump needs the newer language version (the test job fails
-# if it is ever above the tag's minor).
+# go.mod holds the Go version CI builds and tests with, and this minor must be
+# go.mod's: Dependabot's gomod ecosystem does not move it, so finish a
+# next-minor PR by raising go.mod's `go` line in the same PR (the test job
+# fails until the two agree).
 
 ############################
 # STEP 1 build the binary
