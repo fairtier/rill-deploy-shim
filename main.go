@@ -1,5 +1,5 @@
 // Command rill-deploy-shim is a tiny reverse proxy that sits in front of Rill
-// Developer, behind an authenticating proxy. It does two things and nothing
+// Developer, behind an authenticating proxy. It does three things and nothing
 // else:
 //
 //  1. Injects <script src="/__ft/deploy-shim.js"> into Rill's HTML so the
@@ -7,6 +7,8 @@
 //     intercepted client-side.
 //  2. Serves POST /__ft/deploy, which triggers the configured snapshot/publish
 //     service's TriggerSnapshot RPC. This is the actual "deploy".
+//  3. Refuses, on every route, a request that a page on another origin made
+//     the browser send (crossSiteGuard).
 //
 // Everything else is proxied verbatim to Rill. The proxy is meant to run
 // behind an authenticating proxy (its only client), so /__ft/deploy inherits
@@ -27,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -167,32 +170,121 @@ func newHandler(cfg config) (http.Handler, error) {
 		_, _ = io.WriteString(w, "ok")
 	})
 	mux.HandleFunc("/__ft/deploy-shim.js", serveShimJS)
-	mux.Handle("/__ft/deploy", csrfProtect(deploy))
+	mux.Handle("/__ft/deploy", deploy)
 	mux.Handle("/", proxy)
 
-	return mux, nil
+	return crossSiteGuard(mux), nil
 }
 
-// csrfProtect refuses a cross-origin browser POST to h. The auth proxy in
-// front gates /__ft/deploy with a session cookie, and a cookie rides along
-// on a request another site makes the browser send, so without this any page
-// the user visits could publish their dashboards. The injected script calls
-// the endpoint same-origin with fetch, which sends Sec-Fetch-Site:
-// same-origin and an Origin matching the Host the auth proxy passes through,
-// so the Deploy button is unaffected.
+// crossSiteGuard refuses a request to this origin that a page on another
+// origin made the browser send. The auth proxy in front gates everything
+// here with a session cookie, and every workspace hostname shares one
+// registrable domain, so to a browser another workspace's pages (and the
+// management console) are the same site: SameSite does not keep the cookie
+// off their requests. Without this, any such page could publish the user's
+// dashboards (POST /__ft/deploy), edit the Rill project through Rill's own
+// API, or start Rill's AI agent with a GET.
 //
-// The stdlib check rejects a request whose Sec-Fetch-Site is present and
-// neither same-origin nor none (none: typed by the user, not sent by a
-// page), and, without Sec-Fetch-Site, one whose Origin host differs from
-// Host. A request with neither header is not a browser's and is let through.
-func csrfProtect(h http.Handler) http.Handler {
-	p := http.NewCrossOriginProtection()
-	p.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("deploy: refused a cross-origin request (Sec-Fetch-Site %q, Origin %q, Host %q)",
-			r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin"), r.Host)
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request refused"})
-	}))
-	return p.Handler(h)
+// It is a Fetch Metadata resource isolation policy:
+//
+//   - Sec-Fetch-Site same-origin: allowed. This is every request Rill's own
+//     UI and the injected script make: fetch, Connect calls, EventSource,
+//     uploads, downloads.
+//   - Sec-Fetch-Site none (typed, bookmarked, or a link opened from mail or
+//     chat): allowed, except a navigation to an API route (below).
+//   - Any method but GET, HEAD and OPTIONS from anywhere else is refused:
+//     Go's http.CrossOriginProtection, which without Sec-Fetch-Site falls
+//     back to comparing Origin with Host (the auth proxy passes the
+//     browser's Host through; oauth2-proxy does by default).
+//   - A GET, HEAD or OPTIONS from another origin (same-site or cross-site)
+//     is allowed only as a top-level page navigation (Sec-Fetch-Mode
+//     navigate, Sec-Fetch-Dest document) to a path that is not an API
+//     route. That keeps links from the workspace console and the redirect
+//     back from sign-in working, and refuses images, scripts, frames,
+//     fetches, EventSource and WebSocket handshakes from other pages, and a
+//     navigation to a GET that changes something.
+//
+// A request with neither Sec-Fetch-Site nor Origin is not a browser's (the
+// kubelet probe, a curl) and is let through: it carries no cookie the user
+// did not give it. A browser too old to send Sec-Fetch-Site (Safari before
+// 16.4) is still covered for unsafe methods by the Origin fallback, but not
+// for GETs.
+func crossSiteGuard(h http.Handler) http.Handler {
+	cop := http.NewCrossOriginProtection()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := cop.Check(r); err != nil || !crossSiteReadAllowed(r) {
+			// The path only: a query can carry a prompt or a token.
+			log.Printf("refused a cross-origin request: %s %q (Sec-Fetch-Site %q, Sec-Fetch-Mode %q, Sec-Fetch-Dest %q, Origin %q, Host %q)",
+				r.Method, r.URL.Path, r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Mode"),
+				r.Header.Get("Sec-Fetch-Dest"), r.Header.Get("Origin"), r.Host)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request refused"})
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// crossSiteReadAllowed reports whether a request that passed
+// CrossOriginProtection (so: a safe method, or same-origin) may go on. Only
+// the safe-method, other-origin case is decided here.
+func crossSiteReadAllowed(r *http.Request) bool {
+	switch site := r.Header.Get("Sec-Fetch-Site"); site {
+	case "", "same-origin":
+		return true
+	case "none":
+		// A navigation the user started: typed, bookmarked, or a link
+		// opened from another application (mail, chat), which has no
+		// initiator either. That last one is an attacker's link, so it
+		// gets the same path rule as a navigation from another origin.
+		return !isAPIPath(r.URL.Path)
+	}
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
+		r.Header.Get("Sec-Fetch-Dest") == "document" &&
+		!isAPIPath(r.URL.Path)
+}
+
+// apiPrefixes are the routes Rill Developer (`rill start`, v0.92) and this
+// shim serve other than the UI's pages: cli/pkg/local/server.go
+// RegisterHandlers and runtime/server/server.go HTTPHandler upstream. Every
+// other path serves the UI's index.html. Re-read those two on a Rill
+// upgrade: a new route outside these prefixes would be reachable by a
+// navigation from another origin. Among them are GETs that change state:
+// /v1/instances/{id}/ai/complete/stream?prompt= runs the AI agent, which
+// can edit the project; /auth and /auth/logout start and end a Rill Cloud
+// login.
+var apiPrefixes = []string{
+	"/v1/",    // runtime REST, SSE, uploads, downloads, custom APIs, AI
+	"/rill.",  // Connect services: rill.runtime.v1.*, rill.local.v1.LocalService
+	"/mcp",    // MCP, /mcp/sse, /mcp/message
+	"/local/", // telemetry proxy, traces, deprecated config
+	"/auth",   // Rill Cloud login: /auth, /auth/callback, /auth/logout
+	"/traces",
+	"/metrics",
+	"/__ft/", // this shim's own routes
+	// Not an API route but a UI page that acts on load: /deploy/project/create
+	// and /deploy/project/update call Rill Cloud's DeployProject and
+	// RedeployProject with the org from the query string (upstream
+	// web-local/src/routes/(misc)/deploy). A self-hosted editor never uses
+	// Rill Cloud's deploy pages.
+	"/deploy",
+}
+
+func isAPIPath(p string) bool {
+	// Rill's mux cleans the path (//v1/x and /./v1/x reach /v1/x), so match
+	// on the cleaned form. path.Clean drops a trailing slash; keep one, so
+	// "/v1/" still matches the "/v1/" prefix.
+	c := path.Clean("/" + p)
+	if strings.HasSuffix(p, "/") && c != "/" {
+		c += "/"
+	}
+	lc := strings.ToLower(c)
+	for _, pre := range apiPrefixes {
+		if strings.HasPrefix(lc, pre) || lc+"/" == pre {
+			return true
+		}
+	}
+	return false
 }
 
 func serveShimJS(w http.ResponseWriter, _ *http.Request) {

@@ -5,7 +5,8 @@ Developer (`rill start`) so you can **catch the Rill "Deploy" button click** and
 your own publish flow instead of Rill Cloud.
 
 It is meant to run behind an authenticating proxy (e.g. oauth2-proxy), which is its only
-client. Everything except the two `/__ft/*` routes below is proxied verbatim to Rill.
+client. Everything except the two `/__ft/*` routes below is proxied verbatim to Rill, unless
+another origin's page started it ([Cross-origin requests](#cross-origin-requests)).
 
 ## Why
 
@@ -26,6 +27,7 @@ your choosing, so the Deploy button triggers your own publish flow.
    `localhost:9009` navigation fire.
 2. Serves `POST /__ft/deploy`, which calls a configurable snapshot/publish service — a Connect
    unary RPC `snapshot.v1.SnapshotService/TriggerSnapshot` over HTTP/1.1 — with a bearer token.
+3. Refuses requests that a page on another origin made the browser send, on every route.
 
 ## Routes
 
@@ -35,17 +37,50 @@ your choosing, so the Deploy button triggers your own publish flow.
 | `GET /__ft/deploy-shim.js` | The injected client script that hijacks the Deploy button. |
 | `GET /healthz`             | Liveness check.                                            |
 
-All other requests are proxied to Rill unchanged.
+All other requests are proxied to Rill unchanged, once they pass the cross-origin check.
 
-`POST /__ft/deploy` refuses a cross-origin browser request with 403 (Go's
-`http.CrossOriginProtection`): one whose `Sec-Fetch-Site` is present and not
-`same-origin` (or `none`), or, without that header, whose `Origin` host differs from
-`Host`. The auth proxy's session cookie would otherwise let any page the user visits
-trigger a publish. The injected script's same-origin `fetch` passes; this relies on the
-auth proxy passing the browser's `Host` through (oauth2-proxy does by default,
-`--pass-host-header=true`).
+## Cross-origin requests
 
-### What the Deploy button reports
+The auth proxy's session cookie gates everything behind it, and a cookie rides along on a
+request another page makes the browser send. Where several hosts share one registrable
+domain (one per workspace, say), they are the same *site*, so `SameSite` does not keep the
+cookie off a sibling host's requests. The shim therefore refuses, with 403 and
+`{"error": "cross-origin request refused"}`, every request another origin's page started,
+on all routes, the ones proxied to Rill included:
+
+| Request | `Sec-Fetch-Site` | Answer |
+|---|---|---|
+| any | `same-origin` | passed |
+| any | `none` (typed, bookmarked, a link opened from mail or chat) | passed to a UI page; 403 to an API route (below) |
+| any method but GET, HEAD, OPTIONS | `same-site`, `cross-site`, anything else | 403 |
+| GET/HEAD top-level navigation (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) to a UI page | `same-site`, `cross-site` | passed |
+| GET/HEAD navigation to an API route (below) | `same-site`, `cross-site` | 403 |
+| any other GET/HEAD/OPTIONS: image, script, frame, `fetch`, `EventSource`, WebSocket handshake, preflight | `same-site`, `cross-site` | 403 |
+| any method but GET, HEAD, OPTIONS, no `Sec-Fetch-Site` (older browser) | — | 403 if `Origin` is present and its host is not `Host` |
+| no `Sec-Fetch-Site`, no `Origin` (probe, curl) | — | passed |
+
+Rill's own UI and the injected script call this origin from this origin, so they pass;
+links into the editor from another host, and the redirect back from sign-in, are
+navigations to UI pages and pass too. The unsafe-method rule is Go's
+`http.CrossOriginProtection`, whose `Origin` fallback relies on the auth proxy passing the
+browser's `Host` through (oauth2-proxy does by default, `--pass-host-header=true`).
+
+The API routes are Rill Developer's routes that are not UI pages (`cli/pkg/local/server.go`
+`RegisterHandlers` and `runtime/server/server.go` `HTTPHandler` upstream, checked on Rill
+v0.92) and the shim's own: `/v1/`, `/rill.*` (Connect services), `/mcp`, `/local/`,
+`/auth`, `/traces`, `/metrics`, `/__ft/`, plus `/deploy`, the UI pages for Rill Cloud's deploy,
+which call Rill Cloud's DeployProject on load with the org from the query string; matched on the cleaned, lower-cased path. Some of
+them change state on a GET: `GET /v1/instances/{id}/ai/complete/stream?prompt=` runs Rill's
+AI agent, which can edit the project, and `/auth` and `/auth/logout` start and end a Rill
+Cloud login. **On a Rill upgrade, re-read those two functions and Rill's UI routes**
+(`web-local/src/routes`): a new route outside these prefixes, or a UI page that does
+something on load, is reachable by a navigation from another origin.
+
+What this does not cover: a browser without `Sec-Fetch-Site` (Safari before 16.4) is
+protected for unsafe methods only, and the shim cannot tell a request from another tab of
+the same origin apart from the UI's own.
+
+## What the Deploy button reports
 
 `POST /__ft/deploy` answers `{"status": …}` with the service's status, and the script shows
 a message for each. Only `created` reads as a success.
