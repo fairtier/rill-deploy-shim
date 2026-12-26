@@ -408,3 +408,114 @@ func TestDeployCSRF(t *testing.T) {
 		})
 	}
 }
+
+// Every request proxied to Rill rides on the same session cookie as
+// /__ft/deploy, and another workspace's pages are the same site, so the
+// guard must refuse what another origin's page can make the browser send:
+// any unsafe method, and any GET that is not a top-level navigation to a UI
+// page. What Rill's own UI sends (same-origin) and what is not a browser
+// (no Fetch Metadata, no Origin) must reach Rill.
+func TestCrossSiteGuard(t *testing.T) {
+	const host = "rill.example.test"
+	sameOrigin := map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty", "Origin": "https://" + host}
+	nav := func(site string) map[string]string {
+		return map[string]string{"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+	}
+	cases := []struct {
+		name    string
+		method  string
+		path    string
+		headers map[string]string
+		want    int
+	}{
+		// Rill's own UI.
+		{"UI Connect call", http.MethodPost, "/rill.runtime.v1.RuntimeService/PutFile", sameOrigin, http.StatusOK},
+		{"UI REST PUT", http.MethodPut, "/v1/instances/default/files/-/a.yaml", sameOrigin, http.StatusOK},
+		{"UI REST DELETE", http.MethodDelete, "/v1/instances/default/files/-/a.yaml", sameOrigin, http.StatusOK},
+		{"UI SSE", http.MethodGet, "/v1/instances/default/sse", sameOrigin, http.StatusOK},
+		{"UI AI stream", http.MethodGet, "/v1/instances/default/ai/complete/stream", sameOrigin, http.StatusOK},
+		{"UI asset", http.MethodGet, "/_app/immutable/x.js", map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script"}, http.StatusOK},
+		{"UI page reload", http.MethodGet, "/files/dashboards/a.yaml", nav("same-origin"), http.StatusOK},
+		{"typed URL", http.MethodGet, "/v1/instances/default/files", nav("none"), http.StatusOK},
+		// Navigations from other origins to pages: links, the sign-in redirect.
+		{"link from a sibling host", http.MethodGet, "/", nav("same-site"), http.StatusOK},
+		{"back from sign-in", http.MethodGet, "/explore/sales", nav("same-site"), http.StatusOK},
+		{"link from another site", http.MethodGet, "/", nav("cross-site"), http.StatusOK},
+		// Not a browser.
+		{"probe / curl", http.MethodPost, "/v1/instances/default/reconcile", nil, http.StatusOK},
+		{"healthz", http.MethodGet, "/healthz", nil, http.StatusOK},
+		// Unsafe methods from other origins.
+		{"same-site POST", http.MethodPost, "/rill.runtime.v1.RuntimeService/PutFile", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "https://console.example.test"}, http.StatusForbidden},
+		{"cross-site form POST", http.MethodPost, "/v1/instances/default/files/upload/-/x", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Origin": "https://evil.example"}, http.StatusForbidden},
+		{"same-site DELETE", http.MethodDelete, "/v1/instances/default/ai/memories/1", map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
+		{"MCP POST", http.MethodPost, "/mcp", map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
+		{"old browser, foreign Origin", http.MethodPost, "/v1/x", map[string]string{"Origin": "https://console.example.test"}, http.StatusForbidden},
+		{"old browser, null Origin", http.MethodPut, "/v1/x", map[string]string{"Origin": "null"}, http.StatusForbidden},
+		// Safe methods from other origins that are not page navigations.
+		{"img to the AI agent", http.MethodGet, "/v1/instances/default/ai/complete/stream", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"}, http.StatusForbidden},
+		{"cross-site EventSource", http.MethodGet, "/v1/instances/default/sse", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}, http.StatusForbidden},
+		{"WebSocket handshake", http.MethodGet, "/v1/instances/default/sse", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "websocket", "Sec-Fetch-Dest": "websocket", "Upgrade": "websocket", "Connection": "Upgrade"}, http.StatusForbidden},
+		{"framed by a sibling", http.MethodGet, "/", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"}, http.StatusForbidden},
+		{"preflight", http.MethodOptions, "/v1/x", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors"}, http.StatusForbidden},
+		{"script include", http.MethodGet, "/__ft/deploy-shim.js", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script"}, http.StatusForbidden},
+		{"unknown Sec-Fetch-Site", http.MethodGet, "/", map[string]string{"Sec-Fetch-Site": "bogus", "Sec-Fetch-Mode": "cors"}, http.StatusForbidden},
+		// Navigations from other origins to routes that are not pages.
+		{"navigation to the AI agent", http.MethodGet, "/v1/instances/default/ai/complete/stream", nav("same-site"), http.StatusForbidden},
+		{"navigation to Rill Cloud logout", http.MethodGet, "/auth/logout", nav("cross-site"), http.StatusForbidden},
+		{"navigation to Rill Cloud login", http.MethodGet, "/auth", nav("same-site"), http.StatusForbidden},
+		{"navigation to a Connect route", http.MethodGet, "/rill.local.v1.LocalService/GetMetadata", nav("same-site"), http.StatusForbidden},
+		{"navigation to MCP", http.MethodGet, "/mcp/sse", nav("same-site"), http.StatusForbidden},
+		{"navigation, dot segments", http.MethodGet, "/x/../v1/instances/default/ai/complete/stream", nav("same-site"), http.StatusForbidden},
+		{"navigation, double slash", http.MethodGet, "//v1/instances/default/ai/complete/stream", nav("same-site"), http.StatusForbidden},
+		{"navigation, bare prefix", http.MethodGet, "/v1", nav("same-site"), http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reached := false
+			rill := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				reached = true
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			defer rill.Close()
+			h := newTestHandler(t, rill.URL, "http://unused", "tok")
+			req := httptest.NewRequest(tc.method, "http://"+host+tc.path, nil)
+			req.Host = host
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("want %d, got %d body=%s", tc.want, rec.Code, rec.Body.String())
+			}
+			if tc.want == http.StatusForbidden && reached {
+				t.Fatal("a refused request reached Rill")
+			}
+		})
+	}
+}
+
+func TestIsAPIPath(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/":                                    false,
+		"/files/a.yaml":                        false,
+		"/explore/sales":                       false,
+		"/v1":                                  true,
+		"/v1/":                                 true,
+		"/v1/instances/default":                true,
+		"/V1/instances":                        true,
+		"/rill.runtime.v1.RuntimeService/Ping": true,
+		"/mcp":                                 true,
+		"/auth/callback":                       true,
+		"/local/track":                         true,
+		"/__ft/deploy":                         true,
+		"/a/../v1/x":                           true,
+		"//v1/x":                               true,
+		"/./mcp":                               true,
+	} {
+		if got := isAPIPath(p); got != want {
+			t.Errorf("isAPIPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
