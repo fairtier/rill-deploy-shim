@@ -525,3 +525,79 @@ func TestIsAPIPath(t *testing.T) {
 		}
 	}
 }
+
+// DEPLOY=off is the guard-only mode for a Rill with no Deploy button (the
+// --preview viewer): HTML passes through untouched, /__ft/* is not served
+// and never reaches Rill or a publish service, and the cross-origin check
+// still applies.
+func TestDeployOff(t *testing.T) {
+	const page = "<html><body>dashboards</body></html>"
+	rillHits := 0
+	rill := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rillHits++
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, page)
+	}))
+	defer rill.Close()
+	sidecarHit := false
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sidecarHit = true
+	}))
+	defer sidecar.Close()
+	h, err := newHandler(config{rillUpstream: rill.URL, snapshotURL: sidecar.URL, snapshotToken: "tok", deployOff: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://dashboards.example.test"+path, nil)
+		req.Host = "dashboards.example.test"
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := do(http.MethodGet, "/", map[string]string{"Sec-Fetch-Site": "same-origin"}); rec.Code != http.StatusOK || rec.Body.String() != page {
+		t.Fatalf("page: want it unchanged, got %d %q", rec.Code, rec.Body.String())
+	}
+	for _, p := range []string{"/__ft/deploy", "/__ft/deploy-shim.js"} {
+		before := rillHits
+		if rec := do(http.MethodPost, p, map[string]string{"Sec-Fetch-Site": "same-origin"}); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: want 404, got %d", p, rec.Code)
+		}
+		if rillHits != before {
+			t.Fatalf("%s reached Rill", p)
+		}
+	}
+	if sidecarHit {
+		t.Fatal("the publish service was called with DEPLOY=off")
+	}
+	before := rillHits
+	if rec := do(http.MethodGet, "/v1/instances/default/ai/complete/stream", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("guard: want 403, got %d", rec.Code)
+	}
+	if rillHits != before {
+		t.Fatal("a refused request reached Rill")
+	}
+	if rec := do(http.MethodGet, "/healthz", nil); rec.Code != http.StatusOK {
+		t.Fatalf("healthz: %d", rec.Code)
+	}
+}
+
+func TestLoadConfigDeploy(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "on": false, "off": true} {
+		t.Setenv("DEPLOY", v)
+		cfg, err := loadConfig()
+		if err != nil || cfg.deployOff != want {
+			t.Errorf("DEPLOY=%q: deployOff=%v err=%v, want %v", v, cfg.deployOff, err, want)
+		}
+	}
+	for _, v := range []string{"false", "OFF", "0", "yes"} {
+		t.Setenv("DEPLOY", v)
+		if _, err := loadConfig(); err == nil {
+			t.Errorf("DEPLOY=%q: want an error", v)
+		}
+	}
+}
