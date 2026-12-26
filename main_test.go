@@ -369,7 +369,9 @@ func TestDeployCSRF(t *testing.T) {
 		{"no browser headers", "rill.example.test", nil, http.StatusOK},
 		// Sec-Fetch-Site decides when present; Origin is compared only without it.
 		{"same-origin, other Origin", "rill.example.test", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "https://other.example"}, http.StatusOK},
-		{"user-initiated", "rill.example.test", map[string]string{"Sec-Fetch-Site": "none"}, http.StatusOK},
+		// none is also what a link opened from another application sends; the
+		// Deploy button's fetch is same-origin, so nothing needs none here.
+		{"no initiator", "rill.example.test", map[string]string{"Sec-Fetch-Site": "none"}, http.StatusForbidden},
 		{"cross-site", "rill.example.test", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, http.StatusForbidden},
 		{"same-site sibling", "rill.example.test", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "https://console.example.test"}, http.StatusForbidden},
 		{"origin only, other host", "rill.example.test", map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
@@ -436,7 +438,11 @@ func TestCrossSiteGuard(t *testing.T) {
 		{"UI AI stream", http.MethodGet, "/v1/instances/default/ai/complete/stream", sameOrigin, http.StatusOK},
 		{"UI asset", http.MethodGet, "/_app/immutable/x.js", map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "script"}, http.StatusOK},
 		{"UI page reload", http.MethodGet, "/files/dashboards/a.yaml", nav("same-origin"), http.StatusOK},
-		{"typed URL", http.MethodGet, "/v1/instances/default/files", nav("none"), http.StatusOK},
+		{"typed URL", http.MethodGet, "/explore/sales", nav("none"), http.StatusOK},
+		// A link opened from mail or chat also arrives as none.
+		{"link from another app to the AI agent", http.MethodGet, "/v1/instances/default/ai/complete/stream", nav("none"), http.StatusForbidden},
+		{"link from another app to Rill Cloud logout", http.MethodGet, "/auth/logout", nav("none"), http.StatusForbidden},
+		{"navigation to Rill Cloud deploy", http.MethodGet, "/deploy/project/create", nav("same-site"), http.StatusForbidden},
 		// Navigations from other origins to pages: links, the sign-in redirect.
 		{"link from a sibling host", http.MethodGet, "/", nav("same-site"), http.StatusOK},
 		{"back from sign-in", http.MethodGet, "/explore/sales", nav("same-site"), http.StatusOK},

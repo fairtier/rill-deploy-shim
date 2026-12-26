@@ -50,7 +50,8 @@ on all routes, the ones proxied to Rill included:
 
 | Request | `Sec-Fetch-Site` | Answer |
 |---|---|---|
-| any | `same-origin`, `none` (typed, bookmarked) | passed |
+| any | `same-origin` | passed |
+| any | `none` (typed, bookmarked, a link opened from mail or chat) | passed to a UI page; 403 to an API route (below) |
 | any method but GET, HEAD, OPTIONS | `same-site`, `cross-site`, anything else | 403 |
 | GET/HEAD top-level navigation (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) to a UI page | `same-site`, `cross-site` | passed |
 | GET/HEAD navigation to an API route (below) | `same-site`, `cross-site` | 403 |
@@ -67,11 +68,13 @@ browser's `Host` through (oauth2-proxy does by default, `--pass-host-header=true
 The API routes are Rill Developer's routes that are not UI pages (`cli/pkg/local/server.go`
 `RegisterHandlers` and `runtime/server/server.go` `HTTPHandler` upstream, checked on Rill
 v0.92) and the shim's own: `/v1/`, `/rill.*` (Connect services), `/mcp`, `/local/`,
-`/auth`, `/traces`, `/metrics`, `/__ft/`, matched on the cleaned, lower-cased path. Some of
+`/auth`, `/traces`, `/metrics`, `/__ft/`, plus `/deploy`, the UI pages for Rill Cloud's deploy,
+which call Rill Cloud's DeployProject on load with the org from the query string; matched on the cleaned, lower-cased path. Some of
 them change state on a GET: `GET /v1/instances/{id}/ai/complete/stream?prompt=` runs Rill's
 AI agent, which can edit the project, and `/auth` and `/auth/logout` start and end a Rill
-Cloud login. **On a Rill upgrade, re-read those two functions**: a new route outside these
-prefixes is reachable by a navigation from another origin.
+Cloud login. **On a Rill upgrade, re-read those two functions and Rill's UI routes**
+(`web-local/src/routes`): a new route outside these prefixes, or a UI page that does
+something on load, is reachable by a navigation from another origin.
 
 What this does not cover: a browser without `Sec-Fetch-Site` (Safari before 16.4) is
 protected for unsafe methods only, and the shim cannot tell a request from another tab of

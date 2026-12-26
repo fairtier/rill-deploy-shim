@@ -187,9 +187,11 @@ func newHandler(cfg config) (http.Handler, error) {
 //
 // It is a Fetch Metadata resource isolation policy:
 //
-//   - Sec-Fetch-Site same-origin or none (typed, bookmarked): allowed. This
-//     is every request Rill's own UI and the injected script make: fetch,
-//     Connect calls, EventSource, uploads.
+//   - Sec-Fetch-Site same-origin: allowed. This is every request Rill's own
+//     UI and the injected script make: fetch, Connect calls, EventSource,
+//     uploads, downloads.
+//   - Sec-Fetch-Site none (typed, bookmarked, or a link opened from mail or
+//     chat): allowed, except a navigation to an API route (below).
 //   - Any method but GET, HEAD and OPTIONS from anywhere else is refused:
 //     Go's http.CrossOriginProtection, which without Sec-Fetch-Site falls
 //     back to comparing Origin with Host (the auth proxy passes the
@@ -212,7 +214,7 @@ func crossSiteGuard(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := cop.Check(r); err != nil || !crossSiteReadAllowed(r) {
 			// The path only: a query can carry a prompt or a token.
-			log.Printf("refused a cross-origin request: %s %s (Sec-Fetch-Site %q, Sec-Fetch-Mode %q, Sec-Fetch-Dest %q, Origin %q, Host %q)",
+			log.Printf("refused a cross-origin request: %s %q (Sec-Fetch-Site %q, Sec-Fetch-Mode %q, Sec-Fetch-Dest %q, Origin %q, Host %q)",
 				r.Method, r.URL.Path, r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Sec-Fetch-Mode"),
 				r.Header.Get("Sec-Fetch-Dest"), r.Header.Get("Origin"), r.Host)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request refused"})
@@ -226,9 +228,15 @@ func crossSiteGuard(h http.Handler) http.Handler {
 // CrossOriginProtection (so: a safe method, or same-origin) may go on. Only
 // the safe-method, other-origin case is decided here.
 func crossSiteReadAllowed(r *http.Request) bool {
-	switch r.Header.Get("Sec-Fetch-Site") {
-	case "", "same-origin", "none":
+	switch site := r.Header.Get("Sec-Fetch-Site"); site {
+	case "", "same-origin":
 		return true
+	case "none":
+		// A navigation the user started: typed, bookmarked, or a link
+		// opened from another application (mail, chat), which has no
+		// initiator either. That last one is an attacker's link, so it
+		// gets the same path rule as a navigation from another origin.
+		return !isAPIPath(r.URL.Path)
 	}
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 		r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
@@ -254,6 +262,12 @@ var apiPrefixes = []string{
 	"/traces",
 	"/metrics",
 	"/__ft/", // this shim's own routes
+	// Not an API route but a UI page that acts on load: /deploy/project/create
+	// and /deploy/project/update call Rill Cloud's DeployProject and
+	// RedeployProject with the org from the query string (upstream
+	// web-local/src/routes/(misc)/deploy). A self-hosted editor never uses
+	// Rill Cloud's deploy pages.
+	"/deploy",
 }
 
 func isAPIPath(p string) bool {
