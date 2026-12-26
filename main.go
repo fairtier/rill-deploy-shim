@@ -22,6 +22,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -51,15 +52,28 @@ type config struct {
 	rillUpstream  string
 	snapshotURL   string
 	snapshotToken string
+	// deployOff (DEPLOY=off) is the guard-only mode, for a Rill that has no
+	// Deploy button to take over, such as `rill start --preview`: no script
+	// injection and no /__ft/* routes, only the cross-origin check and the
+	// proxy. The zero value is the full shim.
+	deployOff bool
 }
 
-func loadConfig() config {
-	return config{
+func loadConfig() (config, error) {
+	cfg := config{
 		listenAddr:    env("LISTEN_ADDR", ":9009"),
 		rillUpstream:  env("RILL_UPSTREAM", "http://rill:9009"),
 		snapshotURL:   env("SNAPSHOT_URL", "http://rill-snapshot:8484"),
 		snapshotToken: os.Getenv("SNAPSHOT_TOKEN"),
 	}
+	switch v := env("DEPLOY", "on"); v {
+	case "on":
+	case "off":
+		cfg.deployOff = true
+	default:
+		return config{}, fmt.Errorf("DEPLOY must be on or off, not %q", v)
+	}
+	return cfg, nil
 }
 
 func env(key, def string) string {
@@ -85,7 +99,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, loadConfig()); err != nil {
+	cfg, err := loadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := run(ctx, cfg); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -97,7 +115,7 @@ func run(ctx context.Context, cfg config) error {
 	if err != nil {
 		return err
 	}
-	if cfg.snapshotToken == "" {
+	if !cfg.deployOff && cfg.snapshotToken == "" {
 		// Not fatal: the proxy still serves Rill; only /__ft/deploy fails
 		// (with a clear error) so the editor stays reachable if the token
 		// is missing at boot.
@@ -112,7 +130,11 @@ func run(ctx context.Context, cfg config) error {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		log.Printf("rill-deploy-shim listening on %s -> %s (snapshot %s)", cfg.listenAddr, cfg.rillUpstream, cfg.snapshotURL)
+		if cfg.deployOff {
+			log.Printf("rill-deploy-shim listening on %s -> %s (DEPLOY=off: guard only)", cfg.listenAddr, cfg.rillUpstream)
+		} else {
+			log.Printf("rill-deploy-shim listening on %s -> %s (snapshot %s)", cfg.listenAddr, cfg.rillUpstream, cfg.snapshotURL)
+		}
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 			return
@@ -141,7 +163,9 @@ func run(ctx context.Context, cfg config) error {
 }
 
 // newHandler builds the full request mux: the two /__ft/* routes plus a
-// transparent reverse proxy to Rill for everything else.
+// transparent reverse proxy to Rill for everything else, all behind the
+// cross-origin check. With deployOff, /__ft/* answers 404 and HTML passes
+// through unchanged.
 func newHandler(cfg config) (http.Handler, error) {
 	target, err := url.Parse(cfg.rillUpstream)
 	if err != nil {
@@ -152,25 +176,34 @@ func newHandler(cfg config) (http.Handler, error) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			// Force an identity response so ModifyResponse can inject into
-			// the HTML without having to decompress it.
-			pr.Out.Header.Set("Accept-Encoding", "identity")
+			// the HTML without having to decompress it. Guard-only mode
+			// injects nothing and leaves the encoding to the browser.
+			if !cfg.deployOff {
+				pr.Out.Header.Set("Accept-Encoding", "identity")
+			}
 		},
 		ModifyResponse: injectScript,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			log.Printf("proxy error for %s %s: %v", r.Method, r.URL.Path, err)
+			// %q: the path is decoded, so a %0a in it would forge a log line.
+			log.Printf("proxy error for %s %q: %v", r.Method, r.URL.Path, err)
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		},
 	}
-
-	deploy := &deployHandler{snapshotURL: cfg.snapshotURL, token: cfg.snapshotToken}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "ok")
 	})
-	mux.HandleFunc("/__ft/deploy-shim.js", serveShimJS)
-	mux.Handle("/__ft/deploy", deploy)
+	if cfg.deployOff {
+		proxy.ModifyResponse = nil
+		mux.HandleFunc("/__ft/", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		})
+	} else {
+		mux.HandleFunc("/__ft/deploy-shim.js", serveShimJS)
+		mux.Handle("/__ft/deploy", &deployHandler{snapshotURL: cfg.snapshotURL, token: cfg.snapshotToken})
+	}
 	mux.Handle("/", proxy)
 
 	return crossSiteGuard(mux), nil

@@ -28,6 +28,7 @@ your choosing, so the Deploy button triggers your own publish flow.
 2. Serves `POST /__ft/deploy`, which calls a configurable snapshot/publish service — a Connect
    unary RPC `snapshot.v1.SnapshotService/TriggerSnapshot` over HTTP/1.1 — with a bearer token.
 3. Refuses requests that a page on another origin made the browser send, on every route.
+   With `DEPLOY=off` it does only this ([guard-only mode](#guard-only-mode-deployoff)).
 
 ## Routes
 
@@ -105,6 +106,22 @@ the shape `conflict/<name>/<12 hex digits>`.
 | `RILL_UPSTREAM`  | `http://rill:9009`          | The Rill editor's base URL.                                                                     |
 | `SNAPSHOT_URL`   | `http://rill-snapshot:8484` | The snapshot/publish service base URL.                                                          |
 | `SNAPSHOT_TOKEN` | —                           | Bearer token for the downstream service. Empty ⇒ `/__ft/deploy` returns 503; Rill still serves. |
+| `DEPLOY`         | `on`                        | `off`: guard-only mode, below. Anything but `on` or `off` stops the shim at start.              |
+
+### Guard-only mode (`DEPLOY=off`)
+
+For a Rill with no Deploy button to take over, such as a read-only `rill start --preview`
+viewer: no script is injected, `/__ft/*` answers 404 (never proxied), and `SNAPSHOT_*` is
+ignored. The [cross-origin check](#cross-origin-requests) and the proxy work as in the full
+mode. A `--preview` Rill needs it as much as the editor: `--preview` only changes what the
+UI shows (it reaches the server as metadata, nothing more), so the server mounts the same
+routes, `GET /v1/instances/{id}/ai/complete/stream?prompt=` among them. That one runs the
+AI agent: Rill Developer always sets an AI service (Rill Cloud's, through the `admin`
+connector), and it answers once the pod holds Rill Cloud credentials or the project sets
+`ai_connector:` in its `rill.yaml`. Checked on Rill v0.92.2: `cli/cmd/start/start.go` and
+`cli/pkg/local/app.go` (the flag only reaches the UI's metadata), `cli/pkg/local/server.go`
+and `runtime/server/server.go` (the routes take no preview argument), `runtime/connections.go`
+(the AI service).
 
 ## Build & release
 
