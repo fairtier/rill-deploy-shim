@@ -139,7 +139,9 @@ That builds and pushes `ghcr.io/fairtier/rill-deploy-shim:0.1.0` for amd64 and a
 in Packages → `rill-deploy-shim` → Package settings → Change visibility → Public, or pulls
 fail with 401.
 
-Zero external Go dependencies (stdlib only) — keep it that way.
+Zero external Go dependencies (stdlib only) — keep it that way. `package.json` is not a
+dependency of the shim: it only pins the TypeScript that CI type-checks `deployshim.js`
+with (`npx`, nothing installed), so Dependabot can bump it.
 
 ## License
 
