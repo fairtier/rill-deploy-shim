@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "CI tooling only: the TypeScript that type-checks deployshim.js. Nothing is installed; CI runs this exact version through npx, and Dependabot bumps it here.",
+  "devDependencies": {
+    "typescript": "7.1.2"
+  }
+}
